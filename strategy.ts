@@ -82,46 +82,52 @@ export interface Params {
   probeSol: number;
   /** A probe target needs at least this much real SOL reserve. */
   probeMinRqSol: number;
+  /** Endgame (the final window is six hours): from this elapsed time exits tighten,
+   *  and from noEntrySecs no fresh main entries open (positions flatten at the end). */
+  endgameStartSecs: number;
+  noEntrySecs: number;
 }
 
 export const DEFAULT_PARAMS: Params = {
-  window: 40,
-  minNetSol: 1.2,
-  minBuys: 4,
-  minBuyers: 6,
+  window: 30,
+  minNetSol: 0.6,
+  minBuys: 3,
+  minBuyers: 4,
   maxBuyerShare: 0.55,
   minPriceUp: 0.05,
   maxPriceUp: 1.2,
   accel: 1.0,
-  nearHigh: 0.93,
-  minAge: 400,
-  minRqSol: 3,
-  maxRqSol: 70,
-  firstSol: 0.15,
-  addSol: 0.25,
-  maxStakeSol: 1.2,
-  maxExposureSol: 5,
+  nearHigh: 0.97,
+  minAge: 40,
+  minRqSol: 1,
+  maxRqSol: 40,
+  firstSol: 0.2,
+  addSol: 0.2,
+  maxStakeSol: 1.0,
+  maxExposureSol: 4,
   maxMain: 4,
   buySlipBps: 800,
-  stopLoss: 0.18,
-  trail: 0.25,
-  trailArm: 0.08,
-  tpAt: 0.6,
-  tpShare: 0.4,
-  maxHold: 1200,
+  stopLoss: 0.15,
+  trail: 0.15,
+  trailArm: 0.1,
+  tpAt: 0.5,
+  tpShare: 0.5,
+  maxHold: 400,
   holdIfUp: 0.15,
   rideRqSol: 55,
   bigSellSol: 1.5,
   creatorSellSol: 0.3,
   cooldown: 200,
-  maxEntries: 2,
-  regimeWindow: 200,
+  maxEntries: 1,
+  regimeWindow: 1000,
   regimeMinNetSol: 0,
   regimeMinBreadth: 0.35,
   targetTrips: 24,
-  paceSecs: 21600,
+  paceSecs: 14400,
   probeSol: 0.02,
-  probeMinRqSol: 10,
+  probeMinRqSol: 3,
+  endgameStartSecs: 18000,
+  noEntrySecs: 19800,
 };
 
 const LAMPORTS = 1e9;
@@ -287,7 +293,22 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
 
       // Ingest fills: track round trips, probe progress, and held bookkeeping.
       for (const f of batch.fills) {
-        if (f.status !== 'filled') continue;
+        if (f.status !== 'filled') {
+          // A refused order must not wedge the bookkeeping: a rejected buy frees its
+          // slot for a later candidate, a rejected sell re-arms the exit.
+          if (f.side === 'buy') {
+            if (probes.get(f.mint) === 0) probes.delete(f.mint);
+            const h = held.get(f.mint);
+            if (h !== undefined && !h.filled) {
+              held.delete(f.mint);
+              tapeOf(f.mint).lastExitSlot = now;
+            }
+          } else {
+            const h = held.get(f.mint);
+            if (h !== undefined) h.exiting = false;
+          }
+          continue;
+        }
         const q = Number(f.quote_lamports) / LAMPORTS;
         if (f.side === 'buy') {
           if (q >= 0.01) boughtBig.add(f.mint);
@@ -365,6 +386,15 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
         return s;
       };
 
+      // Endgame clock: block-time elapsed since the first batch. The final window is
+      // six hours, so late entries mostly meet the end-of-data flatten; exits tighten
+      // first, then fresh entries stop.
+      const elapsedSecs = firstTime !== null && lastTime !== null ? Math.max(0, lastTime - firstTime) : 0;
+      const endgame = elapsedSecs >= p.endgameStartSecs;
+      const noEntry = elapsedSecs >= p.noEntrySecs;
+      const effMaxHold = endgame ? Math.min(p.maxHold, 150) : p.maxHold;
+      const effTrail = endgame ? Math.min(p.trail, 0.1) : p.trail;
+
       // Exits first: stops, trailing, partial take-profit, time, and tape shocks.
       for (const [mint, h] of held) {
         if (orders.length >= maxOrders) break;
@@ -382,9 +412,9 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
         if (value <= h.invested * (1 - p.stopLoss)) exit = true;
         else if (t.batchCreatorSell >= p.creatorSellSol) exit = true;
         else if (t.batchBigSell >= p.bigSellSol && !riding) exit = true;
-        else if (!riding && h.peakValue >= h.invested * (1 + p.trailArm) && value <= h.peakValue * (1 - p.trail)) exit = true;
+        else if (!riding && h.peakValue >= h.invested * (1 + p.trailArm) && value <= h.peakValue * (1 - effTrail)) exit = true;
         else if (!h.tpDone && value >= h.invested * (1 + p.tpAt)) partial = true;
-        else if (!riding && now - h.openedSlot >= p.maxHold && value < h.invested * (1 + p.holdIfUp)) exit = true;
+        else if (!riding && now - h.openedSlot >= effMaxHold && value < h.invested * (1 + p.holdIfUp)) exit = true;
         if (exit) {
           orders.push({ side: 'sell', mint, token_amount: pos.token_amount, max_slippage_bps: 10000 });
           h.exiting = true;
@@ -424,7 +454,7 @@ export function createStrategy(p: Params = DEFAULT_PARAMS): Bot {
         free -= amount + tx;
       }
 
-      if (regime) {
+      if (regime && !noEntry) {
         // Rank fresh candidates by signal strength, strongest first.
         const cands: { mint: Pubkey; strength: number; price: number }[] = [];
         for (const [mint, t] of tapes) {
