@@ -11,12 +11,12 @@ bounty on [make.fun](https://make.fun).
 
 ## Strategy
 
-Selective flow momentum on mature bonding curves, gated by the market-wide
+Selective flow momentum on young bonding curves, gated by the market-wide
 regime: a curve is bought only when its recent tape shows broad, accelerating
 buy flow from many distinct wallets (with a bundle guard on the largest
 buyer's share), and only while aggregate flow across all mints is not in a
 dead regime. Positions pyramid into strength in small adds, bank a partial
-take-profit at +60%, and exit on a stop loss, a trailing stop, a time stop,
+take-profit at +50%, and exit on a stop loss, a trailing stop, a time stop,
 a creator sell, or a single large sell. Once a held curve's real SOL reserve
 approaches graduation, the trailing and time exits disarm — the completion
 ride — so the curve's own completion closes the position. The 20-coin
